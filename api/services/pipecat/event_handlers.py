@@ -415,6 +415,28 @@ def register_event_handlers(
         # and disposes of the call through the same path. Reaching here means
         # the worker is about to cancel the pipeline on its own, so this is a
         # race the funnel cannot close -- see TerminationFunnelProcessor.
+        # OmniBot bookkeeping: a terminal pipeline error counts as a failure
+        # for the 2-failure handover counter, and a Gemini Live realtime
+        # error triggers the Sarvam fallback record (next-call config switch
+        # only; a live realtime service cannot be swapped mid-call).
+        # Best-effort: this must never delay or mask the dispose below.
+        try:
+            from api.services.omnibot_gaps.fallback import (
+                maybe_trigger_sarvam_fallback,
+            )
+            from api.services.omnibot_gaps.handover import record_turn_failure
+
+            await record_turn_failure(
+                run_id=workflow_run_id,
+                reason="pipeline_error",
+            )
+            await maybe_trigger_sarvam_fallback(
+                run_id=workflow_run_id,
+                run_context={"realtime_error": True},
+                layer="llm",
+            )
+        except Exception:
+            logger.exception("OmniBot failure bookkeeping failed on pipeline error")
         await dispose_call(
             EndTaskReason.PIPELINE_ERROR.value,
             frame if isinstance(frame, ErrorFrame) else None,

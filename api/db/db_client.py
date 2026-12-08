@@ -7,6 +7,7 @@ from api.db.folder_client import FolderClient
 from api.db.integration_client import IntegrationClient
 from api.db.knowledge_base_client import KnowledgeBaseClient
 from api.db.model_connection_client import ModelConnectionClient
+from api.db.omnibot_gaps_client import OmnibotGapsClient
 from api.db.organization_client import OrganizationClient
 from api.db.organization_configuration_client import OrganizationConfigurationClient
 from api.db.organization_usage_client import OrganizationUsageClient
@@ -55,6 +56,7 @@ class DBClient(
     TelephonyPhoneNumberClient,
     TelephonyTrunkClient,
     FolderClient,
+    OmnibotGapsClient,
 ):
     """
     Unified database client that combines all specialized database operations.

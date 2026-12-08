@@ -16,6 +16,19 @@ from api.routes.model_connections import router as model_connections_router
 from api.routes.node_types import router as node_types_router
 from api.routes.organization import router as organization_router
 from api.routes.organization_usage import router as organization_usage_router
+from api.routes.omnibot import router as omnibot_router
+from api.routes.omnibot_gaps import (
+    analytics_router as omnibot_gaps_analytics_router,
+)
+from api.routes.omnibot_gaps import calls_router as omnibot_gaps_calls_router
+from api.routes.omnibot_gaps import (
+    campaigns_router as omnibot_gaps_campaigns_router,
+)
+from api.routes.omnibot_gaps import plans_router as omnibot_gaps_plans_router
+from api.routes.omnibot_gaps import (
+    retention_router as omnibot_gaps_retention_router,
+)
+from api.routes.omnibot_gaps import voices_router as omnibot_gaps_voices_router
 from api.routes.public_agent import router as public_agent_router
 from api.routes.public_download import router as public_download_router
 from api.routes.public_embed import router as public_embed_router
@@ -42,6 +55,18 @@ router = APIRouter(
     responses={404: {"description": "Not found"}},
 )
 
+# OmniBot adapter routers are included first on purpose: the adapter
+# serves the contract GET /api/v1/health shape, and Starlette matches
+# routes in registration order, so it wins over Dograh's own /health
+# defined below on this router. Dograh's own health shape is not used
+# by the OmniBot dashboard, which reads the contract shape.
+router.include_router(omnibot_router)
+router.include_router(omnibot_gaps_voices_router)
+router.include_router(omnibot_gaps_retention_router)
+router.include_router(omnibot_gaps_plans_router)
+router.include_router(omnibot_gaps_analytics_router)
+router.include_router(omnibot_gaps_calls_router)
+router.include_router(omnibot_gaps_campaigns_router)
 router.include_router(telephony_router)
 router.include_router(superuser_router)
 router.include_router(workflow_builder_router)

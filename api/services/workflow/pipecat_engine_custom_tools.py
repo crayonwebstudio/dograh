@@ -398,6 +398,20 @@ class CustomToolManager:
 
             except Exception as e:
                 logger.error(f"HTTP tool '{function_name}' execution failed: {e}")
+                # OmniBot 2-failure handover: a failed tool call counts as a
+                # failure on the current request. Best-effort only; the error
+                # result below is what the LLM retries from.
+                try:
+                    from api.services.omnibot_gaps.handover import (
+                        record_turn_failure,
+                    )
+
+                    await record_turn_failure(
+                        run_id=self._engine._workflow_run_id,
+                        reason=f"tool:{function_name} failed: {e}",
+                    )
+                except Exception:
+                    logger.exception("Handover bookkeeping failed after HTTP tool error")
                 await function_call_params.result_callback(
                     {"status": "error", "error": str(e)}
                 )
@@ -421,6 +435,18 @@ class CustomToolManager:
                 await function_call_params.result_callback(result)
             except Exception as e:
                 logger.error(f"MCP tool '{function_name}' failed: {e}")
+                # OmniBot 2-failure handover: see the HTTP tool handler above.
+                try:
+                    from api.services.omnibot_gaps.handover import (
+                        record_turn_failure,
+                    )
+
+                    await record_turn_failure(
+                        run_id=self._engine._workflow_run_id,
+                        reason=f"tool:{function_name} failed: {e}",
+                    )
+                except Exception:
+                    logger.exception("Handover bookkeeping failed after MCP tool error")
                 await function_call_params.result_callback(
                     {"status": "error", "error": str(e)}
                 )

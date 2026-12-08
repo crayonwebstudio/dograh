@@ -77,6 +77,7 @@ from api.tasks.campaign_tasks import (
     sync_campaign_source,
 )
 from api.tasks.knowledge_base_processing import process_knowledge_base_document
+from api.tasks.retention_purge import purge_expired_calls
 from api.tasks.run_integrations import run_integrations_post_workflow_run
 from api.tasks.text_chat_completion import finalize_completed_text_chat
 from api.tasks.text_chat_inactivity import (
@@ -193,6 +194,10 @@ class WorkerSettings:
             second=30,
             run_at_startup=True,
         ),
+        # OmniBot retention (contract section 7): daily purge at 02:00 UTC.
+        # Deletion order per call is S3 recording, transcript object, then
+        # the call record; legal-hold calls are never deleted.
+        cron(purge_expired_calls, hour=2, minute=0, second=0),
     ]
     redis_settings = REDIS_SETTINGS
     max_jobs = 10

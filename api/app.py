@@ -127,6 +127,11 @@ app = FastAPI(
 )
 
 
+from api.routes.omnibot import register_omnibot_exception_handlers
+
+register_omnibot_exception_handlers(app)
+
+
 @app.exception_handler(MPSUnavailableError)
 async def handle_mps_unavailable_error(
     _request: Request,

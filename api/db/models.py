@@ -814,6 +814,16 @@ class WorkflowRunModel(Base):
     gathered_context = Column(JSON, nullable=False, default=dict)
     logs = Column(JSON, nullable=False, default=dict, server_default=text("'{}'::json"))
     annotations = Column(JSON, nullable=False, default=dict)
+    # OmniBot gap fields, all nullable so existing rows are untouched.
+    # handover_flag and failure_count back the locked 2-failure handover rule.
+    # recording_disclosure records whether the caller was told the call is
+    # recorded. legal_hold exempts a run from retention deletion. deleted_at
+    # marks the soft delete performed by POST /api/v1/calls/{call_id}/delete.
+    handover_flag = Column(Boolean, nullable=True)
+    failure_count = Column(Integer, nullable=True)
+    recording_disclosure = Column(Boolean, nullable=True)
+    legal_hold = Column(Boolean, nullable=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     campaign_id = Column(Integer, ForeignKey("campaigns.id"), nullable=True)
     campaign = relationship("CampaignModel")
@@ -1022,6 +1032,11 @@ class CampaignModel(Base):
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    # Set by the OmniBot adapter when a campaign is cancelled. Cancelling
+    # is final: a cancelled campaign never resumes. The campaign_state
+    # enum has no cancelled value, so this timestamp is the marker and
+    # the adapter maps it to status "cancelled".
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(UTC),
@@ -1719,4 +1734,184 @@ class KnowledgeBaseChunkModel(Base):
             postgresql_with={"lists": 100},  # Adjust based on dataset size
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
+    )
+
+# ---------------------------------------------------------------------------
+# OmniBot gap models (Dograh fork, 2026-12-08).
+#
+# New tables only. No existing model class was modified except WorkflowRunModel,
+# which gained nullable handover / failure / disclosure / legal-hold columns.
+# Contract: ~/workspace/omnibot/docs/execution/08-api-contracts.md sections
+# 3 (voices), 7 (retention), 4 (DLT gate), 12 (credit packs).
+# ---------------------------------------------------------------------------
+
+
+class VoiceRecordModel(Base):
+    """A persisted voice record: a stock voice or a cloned voice.
+
+    voice_id is the opaque string id the dashboard uses. provider_voice_id is
+    the id at the provider (ElevenLabs voice id, or a pasted cloned voice id).
+    The clone sample itself lives in S3/MinIO under sample_storage_key; the
+    audio bytes are never stored in this table.
+    """
+
+    __tablename__ = "omnibot_voices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    voice_id = Column(
+        String(36),
+        unique=True,
+        nullable=False,
+        index=True,
+        default=lambda: str(uuid.uuid4()),
+    )
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    organization = relationship("OrganizationModel")
+    provider = Column(String(32), nullable=False)
+    provider_voice_id = Column(String(128), nullable=True)
+    name = Column(String(255), nullable=False)
+    language = Column(String(8), nullable=False)
+    cloned_flag = Column(Boolean, nullable=False, default=False)
+    consent_record_id = Column(String(36), nullable=True)
+    status = Column(String(16), nullable=False, default="processing")
+    sample_storage_key = Column(String(512), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index("ix_omnibot_voices_organization_id", "organization_id"),
+        Index("ix_omnibot_voices_provider", "provider"),
+    )
+
+
+class ConsentRecordModel(Base):
+    """Consent proof for a cloned voice. No clone without a consent record."""
+
+    __tablename__ = "omnibot_consent_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    consent_record_id = Column(
+        String(36),
+        unique=True,
+        nullable=False,
+        index=True,
+        default=lambda: str(uuid.uuid4()),
+    )
+    voice_id = Column(String(36), nullable=False, index=True)
+    consent_statement = Column(Text, nullable=False)
+    confirmed_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+
+    __table_args__ = (
+        Index("ix_omnibot_consent_records_voice_id", "voice_id"),
+    )
+
+
+class RetentionSettingModel(Base):
+    """Per-organization call retention setting (contract section 7).
+
+    retention_type is "days" or "call_count". Default 30 days, minimum 1,
+    maximum 365 days or 100000 calls. oldest_call_kept and next_deletion_run
+    are maintained by the daily purge job.
+    """
+
+    __tablename__ = "omnibot_retention_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(
+        Integer,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    organization = relationship("OrganizationModel")
+    retention_type = Column(String(16), nullable=False, default="days")
+    retention_value = Column(Integer, nullable=False, default=30)
+    oldest_call_kept = Column(DateTime(timezone=True), nullable=True)
+    next_deletion_run = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index("ix_omnibot_retention_settings_org", "organization_id"),
+    )
+
+
+class DltApprovalModel(Base):
+    """DLT / TRAI approval record for outbound messaging (contract section 4).
+
+    Outbound stays OFF until inbound passes its gate and DLT plus A2P
+    declaration are approved, so the gate defaults to NOT approved: no row
+    here, or a row whose status is not "approved", means do not dial.
+    """
+
+    __tablename__ = "omnibot_dlt_approvals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    organization = relationship("OrganizationModel")
+    entity_id = Column(String(128), nullable=True)
+    header = Column(String(128), nullable=True)
+    status = Column(String(16), nullable=False, default="pending")
+    approved_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index("ix_omnibot_dlt_approvals_org", "organization_id"),
+        UniqueConstraint(
+            "organization_id",
+            "entity_id",
+            "header",
+            name="uq_omnibot_dlt_approvals_org_entity_header",
+        ),
+    )
+
+
+class PlanPackModel(Base):
+    """A purchasable credit pack (contract section 12).
+
+    Packs are configuration, not hardcoded values: the dashboard reads them
+    from GET /api/v1/businesses/{business_id}/plan. This table is seeded
+    with an empty list; milan supplies pack prices. organization_id NULL
+    means the pack is available to every organization.
+    """
+
+    __tablename__ = "omnibot_plan_packs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pack_id = Column(String(64), unique=True, nullable=False, index=True)
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True
+    )
+    organization = relationship("OrganizationModel")
+    credits = Column(Integer, nullable=False)
+    price = Column(Float, nullable=True)
+    currency = Column(String(8), nullable=False, default="INR")
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+    __table_args__ = (
+        Index("ix_omnibot_plan_packs_org", "organization_id"),
     )
